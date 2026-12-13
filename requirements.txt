@@ -1,0 +1,7 @@
+streamlit==1.68.0
+pandas
+numpy
+plotly
+openpyxl
+matplotlib
+pywin32; sys_platform == "win32"
