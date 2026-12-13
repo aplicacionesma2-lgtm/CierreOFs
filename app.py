@@ -289,6 +289,22 @@ if b2b != "Todos": d = d[d.b2b == b2b]
 if d.empty: st.warning("No hay OFs con esos filtros."); st.stop()
 d = d.assign(per=d.ven.dt.normalize() if gran == "Día" else d.ven.dt.to_period("M").dt.to_timestamp())
 k = kpis(d)
+Dn = O.copy()
+if lineas: Dn = Dn[Dn.linea.isin(lineas)]
+if grupos: Dn = Dn[Dn.grupo.isin(grupos)]
+if b2b != "Todos": Dn = Dn[Dn.b2b == b2b]
+Dn = Dn.assign(per=Dn.ven.dt.normalize() if gran == "Día" else Dn.ven.dt.to_period("M").dt.to_timestamp())
+d_all = d
+
+def en_rango(key):
+    lo, hi = Dn.ven.min().date(), Dn.ven.max().date()
+    ini = (max(r[0], lo), min(r[1], hi)) if len(r) == 2 else (lo, hi)
+    rg = st.date_input("Rango de fechas de esta sección (vencimiento)", ini, min_value=lo, max_value=hi, key=f"rg_{key}_{ini[0]}_{ini[1]}", format="DD/MM/YYYY")
+    a_, b_ = (rg[0], rg[-1]) if isinstance(rg, (tuple, list)) and len(rg) else (rg, rg)
+    x = Dn[(Dn.ven.dt.date >= a_) & (Dn.ven.dt.date <= b_)]
+    if x.empty:
+        st.warning("No hay OFs en ese rango; se muestra el período general."); return d_all
+    return x
 DP = filtrar_desp(P, r, [g for g in sorted(P.grupo.dropna().unique()) if g not in INSUMOS]) if not P.empty else P
 rango = f"Vencimiento del {d.ven.min():%d/%m/%Y} al {d.ven.max():%d/%m/%Y}"
 
@@ -343,6 +359,7 @@ with t1:
     b.plotly_chart(estilo(px.bar(kl, x="kg", y="linea", orientation="h", text_auto=",.0f", title="Kilos por línea (top 10)", color_discrete_sequence=[TEAL], labels={"kg": "", "linea": ""}), 360), use_container_width=True)
 
 with t2:
+    d = en_rango("t2")
     L = d.groupby("linea").agg(ofs=("of", "size"), tiempo=("a_tiempo", "mean"), cumpl=("cumpl", "mean"), ciclo=("ciclo", "mean"), cerr=("estado", lambda s: (s == "Cerrada").mean()), kg=("kg", "sum")).reset_index()
     a, b = st.columns(2)
     f1 = px.bar(L.sort_values("tiempo"), x=L.tiempo.mul(100).rename("tiempo"), y="linea", orientation="h", color=L.tiempo.mul(100).rename("tiempo"),
@@ -355,7 +372,10 @@ with t2:
     st.dataframe(L.rename(columns={"linea": "Línea", "ofs": "OFs", "tiempo": "% a tiempo", "cumpl": "Producido/plan", "ciclo": "Días creación→decl.", "cerr": "% cerradas", "kg": "Producción (kg)"})
         .style.format({"Producción (kg)": "{:,.0f}", "% a tiempo": "{:.1%}", "Producido/plan": "{:.1%}", "Días creación→decl.": "{:.1f}", "% cerradas": "{:.1%}"}), use_container_width=True, hide_index=True)
 
+d = d_all
+
 with t3:
+    d = en_rango("t3")
     cer = d[d.estado == "Cerrada"].dropna(subset=["cumpl"])
     a, b = st.columns([1.2, 1])
     f = px.histogram(cer, x=cer.cumpl * 100, nbins=40, title="Distribución de producido vs planificado (%)", labels={"x": "% producido / planificado"}, color_discrete_sequence=[TEAL])
@@ -371,7 +391,10 @@ with t3:
     st.dataframe(it.rename(columns={"item": "Ítem", "linea": "Línea", "ofs": "OFs cerradas", "fuera": "OFs fuera de ±5%", "desv": "Desviación media", "kg": "Diferencia total (kg)"})
         .style.format({"Desviación media": "{:+.1%}", "Diferencia total (kg)": "{:+,.1f}"}), use_container_width=True, hide_index=True)
 
+d = d_all
+
 with t4:
+    d = en_rango("t4")
     ab = d[d.estado != "Cerrada"]
     a, b = st.columns([1, 1.5])
     e = ab.estado.value_counts().reset_index()
@@ -383,6 +406,8 @@ with t4:
     st.dataframe(fa.sort_values(["falta_stock", "pendiente"], ascending=False)[["of", "material", "req", "ent", "pendiente", "stock", "falta_stock"]]
         .rename(columns={"of": "OF", "material": "Material", "req": "Requerida", "ent": "Entregada", "pendiente": "Pendiente", "stock": "Stock", "falta_stock": "Sin stock"}),
         use_container_width=True, hide_index=True)
+
+d = d_all
 
 with t5:
     if P.empty:
