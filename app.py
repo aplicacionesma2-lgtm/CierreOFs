@@ -36,9 +36,11 @@ h1,h2,h3 {{ font-family:'Sora',sans-serif; color:{INK}; letter-spacing:-.01em; }
 .kpi .l {{ font-weight:600; color:{INK}; margin-top:5px; }}
 .kpi .s {{ font-size:.82rem; color:#667085; margin-top:3px; }}
 .kpi .pill {{ float:right; font-size:.68rem; font-weight:700; letter-spacing:.04em; padding:3px 9px; border-radius:999px; }}
-.stTabs [data-baseweb="tab-list"] {{ gap:8px; border-bottom:none; margin-bottom:6px; }}
-.stTabs [data-baseweb="tab"] {{ background:#fff; border:1px solid #E4E7EF; border-radius:999px; padding:6px 18px; height:auto; font-weight:600; color:#667085; }}
-.stTabs [aria-selected="true"] {{ background:{TEAL}; border-color:{TEAL}; color:#fff !important; }}
+.stTabs [role="tablist"] {{ gap:8px; border-bottom:none !important; box-shadow:none !important; margin-bottom:6px; }}
+.stTabs button[role="tab"] {{ background:#fff !important; border:1px solid #E4E7EF !important; border-radius:999px !important; padding:6px 18px !important; height:auto !important; font-weight:600; color:#667085; }}
+.stTabs button[role="tab"][aria-selected="true"] {{ background:{TEAL} !important; border-color:{TEAL} !important; color:#fff !important; }}
+.stTabs button[role="tab"][aria-selected="true"] p {{ color:#fff !important; }}
+.stTabs [role="tablist"] ~ div, .stTabs [data-baseweb="tab-border"] {{ border-color:transparent !important; background:transparent !important; }}
 .stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {{ display:none; }}
 [data-testid="stPlotlyChart"] {{ background:#fff; border:1px solid #E4E7EF; border-radius:16px; padding:10px 12px; box-shadow:0 1px 2px rgba(16,24,40,.04); }}
 [data-testid="stDataFrame"] {{ border:1px solid #E4E7EF; border-radius:14px; overflow:hidden; }}
@@ -91,6 +93,7 @@ def cargar(src):
             "Descripción del artículo": "art", "Cantidad": "cant", "Unidad de medida de inventario": "um", "De código de almacén": "origen",
             "Código de almacén": "destino", "FechaTransferencia": "ftr", "EstadoTransferencia": "etr", "CantidadAtendida": "aten", "Nombre de grupo": "grupo"})
         for k_ in ("ven", "ftr"): p[k_] = f(p[k_])
+        p["fcont"] = f(p["Fecha de contabilización"])
         p["origen"], p["destino"] = p.origen.astype(str), p.destino.astype(str)
         p["pend"] = (p.cant - p.aten).clip(lower=0)
         p["cumpl"] = np.minimum(p.aten / p.cant.replace(0, np.nan), 1).fillna(0)
@@ -385,39 +388,47 @@ with t5:
     if P.empty:
         st.info("El Excel no trae la pestaña despacho.")
     else:
-        gr = sorted(P.grupo.dropna().unique())
-        c1, c2, c3 = st.columns(3)
-        gsel = c1.multiselect("Grupo", gr, default=[g for g in gr if g not in INSUMOS])
-        osel = c2.multiselect("Origen", sorted(P.origen.unique()))
-        dsel = c3.multiselect("Destino", sorted(P.destino.unique()))
-        p = filtrar_desp(P, r, gsel, osel, dsel)
-        if p.empty: st.warning("No hay líneas de despacho con esos filtros.")
+        f1, f2, f3, f4 = st.columns([1.3, 1, 1, 1])
+        campo = f4.selectbox("Filtrar fecha por", ["Transferencia", "Vencimiento", "Contabilización"])
+        col = {"Transferencia": "ftr", "Vencimiento": "ven", "Contabilización": "fcont"}[campo]
+        fmin, fmax = P[col].min().date(), P[col].max().date()
+        rg = f1.date_input("Fecha", (fmin, fmax), min_value=fmin, max_value=fmax, key=f"fd_{col}", format="DD/MM/YYYY")
+        a_, b_ = (rg[0], rg[-1]) if isinstance(rg, (tuple, list)) and len(rg) else (rg, rg)
+        osel = f2.multiselect("Almacén origen", sorted(P.origen.unique()))
+        dsel = f3.multiselect("Almacén destino", sorted(P.destino.unique()))
+        solo = st.checkbox("Solo producto terminado (excluir insumos y empaque)")
+        x = P[(P[col].dt.date >= a_) & (P[col].dt.date <= b_)]
+        if osel: x = x[x.origen.isin(osel)]
+        if dsel: x = x[x.destino.isin(dsel)]
+        if solo: x = x[~x.grupo.isin(INSUMOS)]
+        if x.empty: st.warning("No hay despachos con esos filtros.")
         else:
-            kp = kdesp(p); cc = st.columns(5)
-            cc[0].markdown(card("Líneas atendidas completas", fmt(kp["completas"], "%"), f'{kp["lineas"] - kp["pend_lin"]:,} de {kp["lineas"]:,} líneas', color(kp["completas"], 90, 75)), unsafe_allow_html=True)
-            cc[1].markdown(card("Cumplimiento de atención", fmt(kp["cumpl"], "%"), "Lo atendido vs lo solicitado, por línea", color(kp["cumpl"], 95, 85)), unsafe_allow_html=True)
-            cc[2].markdown(card("Despachado a tiempo", fmt(kp["a_tiempo"], "%"), "Transferido en la fecha requerida o antes", color(kp["a_tiempo"], 90, 75)), unsafe_allow_html=True)
-            cc[3].markdown(card("Volumen despachado", f'{kp["und"]:,.0f} und', f'y {kp["kg"]:,.0f} kg', TEAL), unsafe_allow_html=True)
-            cc[4].markdown(card("Documentos abiertos", f'{kp["abiertos"]:,}', f'de {kp["docs"]:,} documentos', color(100 * (1 - kp["abiertos"] / kp["docs"]), 90, 70)), unsafe_allow_html=True)
-            st.write("")
-            a, b = st.columns([2.3, 1])
-            g = p.groupby(p.ftr.dt.normalize()).agg(lineas=("doc", "size"), cumpl=("cumpl", "mean")).reset_index(); g["lab"] = g.ftr.dt.strftime("%d/%m")
-            fg = make_subplots(specs=[[{"secondary_y": True}]])
-            fg.add_bar(x=g.lab, y=g.lineas, name="Líneas", marker_color=TINT)
-            fg.add_scatter(x=g.lab, y=g.cumpl * 100, name="% atendido", mode="lines+markers", line=dict(color=TEAL, width=3), secondary_y=True)
-            fg.update_yaxes(range=[0, 105], ticksuffix="%", secondary_y=True); fg.update_xaxes(type="category")
-            a.plotly_chart(estilo(fg.update_layout(title="Líneas de traslado y % atendido por día"), 400), use_container_width=True)
-            b.plotly_chart(estilo(gauge(kp["completas"], "Líneas atendidas completas"), 400), use_container_width=True)
-            a, b = st.columns([1.4, 1])
-            D = p.groupby("destino").agg(lineas=("doc", "size"), cumpl=("cumpl", "mean")).reset_index().nlargest(15, "lineas"); D["pct"] = D.cumpl * 100; D = D.sort_values("pct")
-            f1 = px.bar(D, x="pct", y="destino", orientation="h", color="pct", color_continuous_scale=[BAD, WARN, OK], range_color=[60, 100], title="% atendido por destino (15 con más líneas)", labels={"pct": "", "destino": ""})
-            a.plotly_chart(estilo(f1.update_layout(coloraxis_showscale=False), 420), use_container_width=True)
-            G = p.groupby("grupo").size().reset_index(name="lineas")
-            b.plotly_chart(estilo(px.pie(G, names="grupo", values="lineas", hole=.55, title="Líneas por grupo", color_discrete_sequence=[TEAL, WARN, BAD, "#9AA9B8", TINT, INK]), 420), use_container_width=True)
-            T = p[~p.completa].groupby(["art", "grupo"]).agg(lineas=("doc", "size"), pend=("pend", "sum"), destinos=("destino", "nunique")).reset_index().sort_values(["lineas", "pend"], ascending=False).head(20)
-            st.markdown("**Artículos con más pendientes de entrega**")
-            st.dataframe(T.rename(columns={"art": "Artículo", "grupo": "Grupo", "lineas": "Líneas pendientes", "pend": "Cantidad pendiente", "destinos": "Destinos"})
-                .style.format({"Cantidad pendiente": "{:,.1f}"}), use_container_width=True, hide_index=True)
+            kp = kdesp(x); cc = st.columns(4)
+            cc[0].markdown(card("Documentos", f'{kp["docs"]:,}', f'{kp["abiertos"]:,} abiertos'), unsafe_allow_html=True)
+            cc[1].markdown(card("Líneas", f'{kp["lineas"]:,}', f'{kp["pend_lin"]:,} con pendiente'), unsafe_allow_html=True)
+            cc[2].markdown(card("Cumplimiento de atención", fmt(kp["cumpl"], "%"), "Atendido vs solicitado, por línea", color(kp["cumpl"], 95, 85)), unsafe_allow_html=True)
+            cc[3].markdown(card("Despachado a tiempo", fmt(kp["a_tiempo"], "%"), "Transferido en la fecha requerida o antes", color(kp["a_tiempo"], 90, 75)), unsafe_allow_html=True)
+            one = lambda s_: s_.iloc[0] if s_.nunique() == 1 else "varios"
+            x = x.assign(est=np.where(x.status == "O", "Abierto", "Cerrado"), pct=np.where(x.cant > 0, np.minimum(x.aten / x.cant.replace(0, np.nan), 1), np.nan))
+            D = x.groupby("doc").agg(fecha=(col, "min"), origen=("origen", one), destino=("destino", one), est=("est", one), tr=("NumeroTransferencia", "first"),
+                lineas=("cant", "size"), pend=("completa", lambda s_: int((~s_).sum())), pct=("pct", "mean")).reset_index().sort_values(["fecha", "doc"])
+            D["fecha"], D["tr"], D["doc"] = D.fecha.dt.strftime("%d/%m/%Y"), D.tr.map(lambda v: "" if pd.isna(v) else str(int(v))), D.doc.astype(str)
+            st.markdown(f"### Entregas por documento ({len(D):,})")
+            Dv = D.rename(columns={"doc": "Documento", "fecha": "Fecha", "origen": "Origen", "destino": "Destino", "est": "Estado", "tr": "N° transferencia", "lineas": "Líneas", "pend": "Líneas pendientes", "pct": "% atendido"})
+            st.dataframe(Dv.style.format({"% atendido": "{:.0%}"}), use_container_width=True, hide_index=True)
+            st.download_button("Descargar documentos (CSV)", Dv.to_csv(index=False).encode("utf-8-sig"), "despacho_por_documento.csv", "text/csv")
+            sel = st.selectbox("Ver las líneas de un documento", ["Todos los documentos"] + D.doc.tolist())
+            Lx = x if sel.startswith("Todos") else x[x.doc.astype(str) == sel]
+            Lx = Lx.assign(doc=Lx.doc.astype(str), pend=(Lx.cant - Lx.aten).clip(lower=0)).sort_values(["doc"])
+            Lt = Lx[["doc", "origen", "destino", "Número de artículo", "art", "um", "cant", "aten", "pend", "pct"]].rename(columns={"doc": "Documento", "origen": "Origen", "destino": "Destino",
+                "Número de artículo": "Código", "art": "Artículo", "um": "Unidad", "cant": "Solicitado", "aten": "Atendido", "pend": "Pendiente", "pct": "% atendido"})
+            st.dataframe(Lt.style.format({"Solicitado": "{:,.2f}", "Atendido": "{:,.2f}", "Pendiente": "{:,.2f}", "% atendido": "{:.0%}"}), use_container_width=True, hide_index=True)
+            R = x.groupby(["Número de artículo", "art", "um"]).agg(docs=("doc", "nunique"), sol=("cant", "sum"), aten=("aten", "sum"), pend=("pend", "sum")).reset_index().sort_values("sol", ascending=False)
+            R["pct"] = np.where(R.sol > 0, np.minimum(R.aten / R.sol.replace(0, np.nan), 1), np.nan)
+            Rv = R.rename(columns={"Número de artículo": "Código", "art": "Artículo", "um": "Unidad", "docs": "Documentos", "sol": "Solicitado", "aten": "Atendido", "pend": "Pendiente", "pct": "% atendido"})
+            st.markdown(f"### Resumen por producto ({len(Rv):,})")
+            st.dataframe(Rv.style.format({"Solicitado": "{:,.2f}", "Atendido": "{:,.2f}", "Pendiente": "{:,.2f}", "% atendido": "{:.0%}"}), use_container_width=True, hide_index=True)
+            st.download_button("Descargar resumen por producto (CSV)", Rv.to_csv(index=False).encode("utf-8-sig"), "despacho_por_producto.csv", "text/csv")
 
 with t6:
     sc, ci = d[d.sin_cierre], d[d.cierre_incons]
