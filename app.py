@@ -98,6 +98,11 @@ def cargar(src):
         p["pend"] = (p.cant - p.aten).clip(lower=0)
         p["cumpl"] = np.minimum(p.aten / p.cant.replace(0, np.nan), 1).fillna(0)
         p["completa"] = p.pend < 1e-6
+        cod = p["Número de artículo"].astype(str).str.strip().str.upper()
+        if "Negocio" in x.sheet_names:
+            ng = x.parse("Negocio"); ng = ng.assign(k=ng["Número de artículo"].astype(str).str.strip().str.upper()).drop_duplicates("k").set_index("k")["Negocio"]
+            p["negocio"] = cod.map(ng).fillna("Sin negocio")
+        else: p["negocio"] = "Sin negocio"
         p["tr_ok"] = np.where(p.etr.notna(), (p.ftr <= p.ven).astype(float), np.nan)
     return o, c, p
 
@@ -413,18 +418,20 @@ with t5:
     if P.empty:
         st.info("El Excel no trae la pestaña despacho.")
     else:
-        f1, f2, f3, f4 = st.columns([1.3, 1, 1, 1])
-        campo = f4.selectbox("Filtrar fecha por", ["Transferencia", "Vencimiento", "Contabilización"])
+        f1, f2, f3, f4, f5 = st.columns([1.3, 1, 1, 1, 1])
+        campo = f5.selectbox("Filtrar fecha por", ["Transferencia", "Vencimiento", "Contabilización"])
         col = {"Transferencia": "ftr", "Vencimiento": "ven", "Contabilización": "fcont"}[campo]
         fmin, fmax = P[col].min().date(), P[col].max().date()
         rg = f1.date_input("Fecha", (fmin, fmax), min_value=fmin, max_value=fmax, key=f"fd_{col}", format="DD/MM/YYYY")
         a_, b_ = (rg[0], rg[-1]) if isinstance(rg, (tuple, list)) and len(rg) else (rg, rg)
         osel = f2.multiselect("Almacén origen", sorted(P.origen.unique()))
         dsel = f3.multiselect("Almacén destino", sorted(P.destino.unique()))
+        nsel = f4.multiselect("Negocio", sorted(P.negocio.unique()))
         solo = st.checkbox("Solo producto terminado (excluir insumos y empaque)")
         x = P[(P[col].dt.date >= a_) & (P[col].dt.date <= b_)]
         if osel: x = x[x.origen.isin(osel)]
         if dsel: x = x[x.destino.isin(dsel)]
+        if nsel: x = x[x.negocio.isin(nsel)]
         if solo: x = x[~x.grupo.isin(INSUMOS)]
         if x.empty: st.warning("No hay despachos con esos filtros.")
         else:
@@ -436,23 +443,22 @@ with t5:
             one = lambda s_: s_.iloc[0] if s_.nunique() == 1 else "varios"
             x = x.assign(est=np.where(x.status == "O", "Abierto", "Cerrado"), pct=np.where(x.cant > 0, np.minimum(x.aten / x.cant.replace(0, np.nan), 1), np.nan))
             D = x.groupby("doc").agg(fecha=(col, "min"), origen=("origen", one), destino=("destino", one), est=("est", one), tr=("NumeroTransferencia", "first"),
-                lineas=("cant", "size"), pend=("completa", lambda s_: int((~s_).sum())), pct=("pct", "mean")).reset_index().sort_values(["fecha", "doc"])
+                lineas=("cant", "size"), pend=("completa", lambda s_: int((~s_).sum())), pct=("pct", "mean"), neg=("negocio", lambda s_: ", ".join(sorted(s_.unique())))).reset_index().sort_values(["fecha", "doc"])
             D["fecha"], D["tr"], D["doc"] = D.fecha.dt.strftime("%d/%m/%Y"), D.tr.map(lambda v: "" if pd.isna(v) else str(int(v))), D.doc.astype(str)
             st.markdown(f"### Entregas por documento ({len(D):,})")
-            Dv = D.rename(columns={"doc": "Documento", "fecha": "Fecha", "origen": "Origen", "destino": "Destino", "est": "Estado", "tr": "N° transferencia", "lineas": "Líneas", "pend": "Líneas pendientes", "pct": "% atendido"})
+            Dv = D.rename(columns={"doc": "Documento", "fecha": "Fecha", "origen": "Origen", "destino": "Destino", "est": "Estado", "tr": "N° transferencia", "lineas": "Líneas", "pend": "Líneas pendientes", "pct": "% atendido", "neg": "Negocio"})
             st.dataframe(Dv.style.format({"% atendido": "{:.0%}"}), use_container_width=True, hide_index=True)
             st.download_button("Descargar documentos (CSV)", Dv.to_csv(index=False).encode("utf-8-sig"), "despacho_por_documento.csv", "text/csv")
             sel = st.selectbox("Ver las líneas de un documento", ["Todos los documentos"] + D.doc.tolist())
             Lx = x if sel.startswith("Todos") else x[x.doc.astype(str) == sel]
             Lx = Lx.assign(doc=Lx.doc.astype(str), pend=(Lx.cant - Lx.aten).clip(lower=0)).sort_values(["doc"])
-            Lt = Lx[["doc", "origen", "destino", "Número de artículo", "art", "um", "cant", "aten", "pend", "pct"]].rename(columns={"doc": "Documento", "origen": "Origen", "destino": "Destino",
-                "Número de artículo": "Código", "art": "Artículo", "um": "Unidad", "cant": "Solicitado", "aten": "Atendido", "pend": "Pendiente", "pct": "% atendido"})
+            Lt = Lx[["doc", "origen", "destino", "Número de artículo", "art", "um", "cant", "aten", "pend", "pct", "negocio"]].rename(columns={"doc": "Documento", "origen": "Origen", "destino": "Destino",
+                "Número de artículo": "Código", "art": "Artículo", "um": "Unidad", "cant": "Solicitado", "aten": "Atendido", "pend": "Pendiente", "pct": "% atendido", "negocio": "Negocio"})
             st.dataframe(Lt.style.format({"Solicitado": "{:,.2f}", "Atendido": "{:,.2f}", "Pendiente": "{:,.2f}", "% atendido": "{:.0%}"}), use_container_width=True, hide_index=True)
-            R = x.groupby(["Número de artículo", "art", "um"]).agg(docs=("doc", "nunique"), sol=("cant", "sum"), aten=("aten", "sum"), pend=("pend", "sum")).reset_index().sort_values("sol", ascending=False)
-            R["pct"] = np.where(R.sol > 0, np.minimum(R.aten / R.sol.replace(0, np.nan), 1), np.nan)
-            Rv = R.rename(columns={"Número de artículo": "Código", "art": "Artículo", "um": "Unidad", "docs": "Documentos", "sol": "Solicitado", "aten": "Atendido", "pend": "Pendiente", "pct": "% atendido"})
+            R = x.groupby(["Número de artículo", "art", "um", "negocio"]).agg(docs=("doc", "nunique"), sol=("cant", "sum")).reset_index().sort_values("sol", ascending=False)
+            Rv = R.rename(columns={"Número de artículo": "Código", "art": "Artículo", "um": "Unidad", "docs": "Documentos", "sol": "Solicitado", "negocio": "Negocio"})[["Código", "Artículo", "Unidad", "Documentos", "Solicitado", "Negocio"]]
             st.markdown(f"### Resumen por producto ({len(Rv):,})")
-            st.dataframe(Rv.style.format({"Solicitado": "{:,.2f}", "Atendido": "{:,.2f}", "Pendiente": "{:,.2f}", "% atendido": "{:.0%}"}), use_container_width=True, hide_index=True)
+            st.dataframe(Rv.style.format({"Solicitado": "{:,.2f}"}), use_container_width=True, hide_index=True)
             st.download_button("Descargar resumen por producto (CSV)", Rv.to_csv(index=False).encode("utf-8-sig"), "despacho_por_producto.csv", "text/csv")
 
 with t6:
