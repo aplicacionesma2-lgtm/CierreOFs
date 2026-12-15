@@ -427,11 +427,17 @@ with t5:
         osel = f2.multiselect("Almacén origen", sorted(P.origen.unique()))
         dsel = f3.multiselect("Almacén destino", sorted(P.destino.unique()))
         nsel = f4.multiselect("Negocio", sorted(P.negocio.unique()))
+        busca = st.text_input("Buscar producto por código o nombre", placeholder="Ej.: V1010136 o torta chocolate (varias palabras a la vez)")
         solo = st.checkbox("Solo producto terminado (excluir insumos y empaque)")
         x = P[(P[col].dt.date >= a_) & (P[col].dt.date <= b_)]
         if osel: x = x[x.origen.isin(osel)]
         if dsel: x = x[x.destino.isin(dsel)]
         if nsel: x = x[x.negocio.isin(nsel)]
+        if busca.strip():
+            import unicodedata
+            sa = lambda v: unicodedata.normalize("NFKD", str(v)).encode("ascii", "ignore").decode().upper()
+            txt = (x["Número de artículo"].astype(str) + " " + x.art.astype(str)).map(sa)
+            for t_ in sa(busca).split(): x = x[txt.loc[x.index].str.contains(t_, regex=False)]
         if solo: x = x[~x.grupo.isin(INSUMOS)]
         if x.empty: st.warning("No hay despachos con esos filtros.")
         else:
